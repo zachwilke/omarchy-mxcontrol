@@ -27,6 +27,7 @@ Column {
   readonly property var supported: controls.filter(function(c) { return !!c.divert })
   readonly property var selected: supported.filter(function(c) { return c.key === editor.control })[0] || null
   readonly property bool gestureCapable: !!selected && (selected.divert.choices || []).some(function(c) { return Number(c.id) === 2 })
+  readonly property var presets: editor.control ? Model.controlPresets(device, editor.selected || { key: editor.control }) : []
   readonly property var assignments: (service.actions || []).filter(function(r) { return device && r.device === String(device.id) })
   readonly property color muted: Qt.alpha(Color.foreground, 0.65)
   readonly property bool active: device && ((service.actionRuntime || {}).activeDevices || []).indexOf(String(device.id)) !== -1
@@ -148,6 +149,35 @@ Column {
     service.saveAction(payload)
   }
 
+  function applyPreset(preset) {
+    if (!preset) return
+    mode = preset.mode || "shortcut"
+    if (mode === "menu") {
+      menuVerb = preset.verb || "toggle"
+      var route = preset.route || "root"
+      var known = ["root", "system", "theme", "keybindings", "region", "about"]
+      if (known.indexOf(route) >= 0 || (actionOptions.menuRoutes || []).indexOf(route) >= 0) {
+        menuRoute = route
+        menuCustomRoute = ""
+      } else {
+        menuRoute = "__custom__"
+        menuCustomRoute = route
+      }
+    } else if (mode === "command") {
+      commandId = preset.command || ""
+    } else if (mode === "launch") {
+      launchTarget = preset.target || "browser"
+      launchUrl = preset.url || ""
+    } else if (mode === "sequence") {
+      sequenceText = Model.stepsText(preset.steps || [])
+    } else if (mode === "gesture") {
+      steps = preset.shortcut || ""
+      directions = Object.assign({ up: "", down: "", left: "", right: "" }, preset.gestures || {})
+    } else {
+      steps = preset.shortcut || ""
+    }
+  }
+
   Text {
     width: parent.width
     text: "Shortcuts & actions"
@@ -217,6 +247,42 @@ Column {
       options: editor.modeOptions
       value: editor.mode
       onChanged: function(value) { editor.mode = value }
+    }
+
+    Column {
+      visible: editor.presets.length > 0
+      width: parent.width
+      spacing: Style.space(6)
+      Text {
+        width: parent.width
+        text: "Presets for this button"
+        color: Color.foreground
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        font.bold: true
+      }
+      Flow {
+        width: parent.width
+        spacing: Style.space(6)
+        Repeater {
+          model: editor.presets
+          Button {
+            required property var modelData
+            text: modelData.label
+            bordered: true
+            focusable: true
+            onClicked: editor.applyPreset(modelData)
+          }
+        }
+      }
+      Text {
+        width: parent.width
+        text: "Clicking a preset fills the fields below. Review and choose Save assignment to apply it."
+        color: editor.muted
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        wrapMode: Text.WordWrap
+      }
     }
 
     Column {

@@ -34,6 +34,25 @@ assert.equal(Model.actionSummary({ mode: 'menu', verb: 'summon', route: 'theme' 
 assert.equal(Model.actionSummary({ mode: 'sequence', steps: [{ type: 'shortcut', shortcut: 'CTRL+c' }] }), '1 action: CTRL+c')
 assert.equal(Model.controlLabel({ name: 'MX Master 4' }, { key: '416', label: 'Haptic' }), 'Actions Ring (Haptic)')
 assert.equal(Model.controlLabel({ name: 'MX Master 3S' }, { key: '416', label: 'Haptic' }), 'Haptic')
+const master3 = { name: 'MX Master 3', kind: 'mouse', productId: '4082' }
+const master3s = { name: 'MX Master 3S', kind: 'mouse', productId: 'B034' }
+const master4 = { name: 'MX Master 4', kind: 'mouse', productId: 'B042' }
+for (const device of [master3, master3s]) {
+  const masterControls = Model.assignmentControls(
+    { keys: ['82', '83', '86', '195', '196'].map(key => ({ key, label: 'x' })) },
+    { keys: ['82', '83', '86', '195', '196'].map(key => ({ key, label: 'x' })) }
+  )
+  assert.deepEqual(masterControls.map(c => Model.controlLabel(device, c)), ['Middle button', 'Back button', 'Forward button', 'Gesture button', 'SmartShift button'])
+  assert.deepEqual(Model.controlPresets(device, { key: '195' }).map(p => p.label), ['Back', 'Next tab', 'Clipboard', 'Swipe gestures'])
+  assert.equal(Model.controlPresets(device, { key: '416' }).length, 0)
+}
+const controls4 = Model.assignmentControls(
+  { keys: ['82', '83', '86', '195', '196', '416'].map(key => ({ key, label: 'x' })) },
+  { keys: ['82', '83', '86', '195', '196', '416'].map(key => ({ key, label: 'x' })) }
+)
+assert.deepEqual(controls4.map(c => Model.controlLabel(master4, c)), ['Middle button', 'Back button', 'Forward button', 'Gesture button', 'SmartShift button', 'Actions Ring (Haptic)'])
+assert.deepEqual(Model.controlPresets(master4, { key: '416' }).map(p => p.label), ['Open Omarchy menu', 'System menu', 'Clipboard', 'Emoji'])
+assert.equal(Model.controlPresets(master4, { key: '195' }).find(p => p.label === 'Swipe gestures').mode, 'gesture')
 const parsedOptions = Model.parseStatus(JSON.stringify({
   ok: true, devices: [], actionOptions: { commands: [{ value: 'x', label: 'X' }], launchers: [], menuRoutes: ['root'] }
 }))

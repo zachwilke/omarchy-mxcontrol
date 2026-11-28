@@ -89,6 +89,18 @@ class AssignmentTests(unittest.TestCase):
         gesture = binding(mode="gesture", gestures={"up": "menu toggle system"})
         self.assertEqual(actions.binding_steps(gesture, "up"), [{"type": "menu", "verb": "toggle", "route": "system"}])
 
+    def test_master_3_and_3s_controls_can_run_actions(self):
+        for control in ("82", "83", "86", "195", "196"):
+            command = actions.validate_binding({
+                "device": "mouse", "control": control, "app": "", "mode": "command", "command": "clipboard",
+            })
+            self.assertEqual(actions.binding_steps(command, "click"), [{"type": "command", "command": "clipboard"}])
+            gesture = actions.validate_binding({
+                "device": "mouse", "control": control, "app": "", "mode": "gesture",
+                "shortcut": "ALT+Left", "gestures": {"up": "menu toggle system"},
+            })
+            self.assertEqual(actions.binding_steps(gesture, "up"), [{"type": "menu", "verb": "toggle", "route": "system"}])
+
     def test_store_roundtrip_and_symlink_rejected(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict("os.environ", {"XDG_CONFIG_HOME": temp}):
             self.assertEqual(mxctl.load_actions(), [])

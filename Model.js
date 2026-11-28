@@ -1143,11 +1143,66 @@ function actionSummary(row) {
   return String(row.shortcut || "").replace(/\n/g, " → ")
 }
 
+var MASTER_LABELS = {
+  "82": "Middle button",
+  "83": "Back button",
+  "86": "Forward button",
+  "195": "Gesture button",
+  "196": "SmartShift button"
+}
+
+var MASTER_PRESETS = {
+  "82": [
+    { label: "Copy", mode: "shortcut", shortcut: "CTRL+c" },
+    { label: "Paste", mode: "shortcut", shortcut: "CTRL+v" },
+    { label: "Undo", mode: "shortcut", shortcut: "CTRL+z" }
+  ],
+  "83": [
+    { label: "Back", mode: "shortcut", shortcut: "ALT+Left" },
+    { label: "Previous tab", mode: "shortcut", shortcut: "CTRL+SHIFT+Tab" }
+  ],
+  "86": [
+    { label: "Forward", mode: "shortcut", shortcut: "ALT+Right" },
+    { label: "Next tab", mode: "shortcut", shortcut: "CTRL+Tab" }
+  ],
+  "195": [
+    { label: "Back", mode: "shortcut", shortcut: "ALT+Left" },
+    { label: "Next tab", mode: "shortcut", shortcut: "CTRL+Tab" },
+    { label: "Clipboard", mode: "command", command: "clipboard" },
+    { label: "Swipe gestures", mode: "gesture", shortcut: "ALT+Left", gestures: {
+      up: "CTRL+Tab", down: "CTRL+SHIFT+Tab", left: "ALT+Left", right: "ALT+Right"
+    } }
+  ],
+  "196": [
+    { label: "Screenshot region", mode: "command", command: "screenshot-region" },
+    { label: "Do not disturb", mode: "command", command: "notifications-silence" },
+    { label: "Lock", mode: "command", command: "lock" }
+  ],
+  "416": [
+    { label: "Open Omarchy menu", mode: "menu", verb: "toggle", route: "root" },
+    { label: "System menu", mode: "menu", verb: "toggle", route: "system" },
+    { label: "Clipboard", mode: "command", command: "clipboard" },
+    { label: "Emoji", mode: "command", command: "emoji" }
+  ]
+}
+
 function controlLabel(device, control) {
   var id = String(control && control.key !== undefined ? control.key : control)
   var name = device && (device.name || device.codename) ? String(device.name || device.codename) : ""
   if (id === "416" && /mx master 4/i.test(name)) return "Actions Ring (Haptic)"
+  if (/mx master/i.test(deviceBlob(device)) && MASTER_LABELS[id]) return MASTER_LABELS[id]
   return String(control && control.label ? control.label : ("Control " + id))
+}
+
+function controlPresets(device, control) {
+  var id = String(control && control.key !== undefined ? control.key : control)
+  if (!/mx master/i.test(deviceBlob(device))) return []
+  if (id === "416" && !/mx master 4/i.test(String(device.name || device.codename || ""))) return []
+  return (MASTER_PRESETS[id] || []).map(function(preset) {
+    var copy = Object.assign({}, preset)
+    if (preset.gestures) copy.gestures = Object.assign({}, preset.gestures)
+    return copy
+  })
 }
 
 function optionValue(option) {
@@ -1239,6 +1294,7 @@ if (typeof module !== "undefined") {
     stepsText: stepsText,
     actionSummary: actionSummary,
     controlLabel: controlLabel,
+    controlPresets: controlPresets,
     divertLayout: divertLayout,
     bindKeyLayout: bindKeyLayout,
     mxKeysLayout: mxKeysLayout,
