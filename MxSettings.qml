@@ -45,8 +45,10 @@ Item {
       if (typeof mx.refreshApplications === "function") mx.refreshApplications()
       if (payloadJson) {
         try {
-          var parsed = JSON.parse(String(payloadJson))
+          var parsed = typeof payloadJson === "string" ? JSON.parse(payloadJson) : payloadJson
           if (parsed && parsed.device) mx.selectDevice(parsed.device)
+          if (parsed && parsed.section && navigation.some(function(page) { return page.key === parsed.section }))
+            section = parsed.section
         } catch (e) { /* ignore */ }
       }
     }

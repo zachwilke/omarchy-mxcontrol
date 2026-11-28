@@ -24,6 +24,22 @@ const extras = [
   { name: 'custom-lock', kind: 'multiple_toggle' }
 ]
 assert.deepEqual(Model.remainingSettings({ settings: extras }, ['dpi']), extras)
+assert.equal(Model.stepsText([
+  { type: 'shortcut', shortcut: 'CTRL+c' },
+  { type: 'menu', verb: 'toggle', route: 'system' },
+  { type: 'command', command: 'nightlight-toggle' },
+  { type: 'launch', target: 'webapp', url: 'https://example.com' }
+]), 'CTRL+c\nmenu toggle system\ncommand nightlight-toggle\nlaunch webapp https://example.com')
+assert.equal(Model.actionSummary({ mode: 'menu', verb: 'summon', route: 'theme' }), 'Menu · summon · theme')
+assert.equal(Model.actionSummary({ mode: 'sequence', steps: [{ type: 'shortcut', shortcut: 'CTRL+c' }] }), '1 action: CTRL+c')
+assert.equal(Model.controlLabel({ name: 'MX Master 4' }, { key: '416', label: 'Haptic' }), 'Actions Ring (Haptic)')
+assert.equal(Model.controlLabel({ name: 'MX Master 3S' }, { key: '416', label: 'Haptic' }), 'Haptic')
+const parsedOptions = Model.parseStatus(JSON.stringify({
+  ok: true, devices: [], actionOptions: { commands: [{ value: 'x', label: 'X' }], launchers: [], menuRoutes: ['root'] }
+}))
+assert.deepEqual(parsedOptions.actionOptions.menuRoutes, ['root'])
+assert.equal(parsedOptions.actionOptions.commands[0].value, 'x')
+assert.deepEqual(Model.parseStatus('{"ok":true,"devices":[]}').actionOptions, { commands: [], launchers: [], menuRoutes: [] })
 console.log('Settings model checks passed')
 
 // Pointer acceleration preferences ride along in status.json, keyed by device id.
