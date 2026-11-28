@@ -84,6 +84,31 @@ omarchy-shell shell hide io.github.zachwilke.mx
 
 `summon` opens the **settings window** (remaps, divert/gestures, keyboard extras, profiles). The bar icon still opens the lean popover.
 
+### Open from a shortcut or app launcher
+
+The settings window is the plugin's panel, so it can be summoned from a keybinding or a desktop entry.
+
+Example Hyprland binding in `~/.config/hypr/bindings.lua`:
+
+```lua
+o.bind("SUPER + CTRL + M", "MX Control", "omarchy-shell shell summon io.github.zachwilke.mx '{}'")
+```
+
+Example desktop entry at `~/.local/share/applications/mx-control.desktop`:
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=MX Control
+Comment=Logitech MX mouse settings and actions
+Exec=omarchy-shell shell summon io.github.zachwilke.mx {}
+Icon=input-mouse
+Terminal=false
+Categories=Settings;HardwareSettings;
+```
+
+Omarchy's app launcher reads the desktop entry automatically. The bar icon still opens the lean popover.
+
 ### Bar popover
 
 - Battery and connection (Bluetooth, USB, Bolt, Unifying, Lightspeed)
