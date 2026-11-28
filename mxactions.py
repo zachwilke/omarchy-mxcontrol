@@ -12,8 +12,10 @@ import os
 import queue
 import re
 import select
+import shutil
 import socket
 import struct
+import subprocess
 import threading
 import time
 
@@ -63,14 +65,14 @@ def validate_binding(raw):
     if len(app) > 160 or any(ord(c) < 32 for c in app):
         raise ValueError("Invalid application class")
     mode = raw.get("mode", "shortcut")
-    if mode not in ("shortcut", "gesture"):
-        raise ValueError("Choose shortcut or gestures")
+    if mode not in ("shortcut", "gesture", "menu"):
+        raise ValueError("Choose shortcut, gestures, or the Omarchy menu")
     gestures = raw.get("gestures") or {}
     if mode == "gesture" and not isinstance(gestures, dict):
         raise ValueError("Invalid gestures")
     return {
         "device": device, "control": str(int(control)), "app": app,
-        "mode": mode, "shortcut": sequence(raw.get("shortcut", "")),
+        "mode": mode, "shortcut": "" if mode == "menu" else sequence(raw.get("shortcut", "")),
         "gestures": {d: sequence(gestures[d]) if gestures.get(d) else "" for d in DIRECTIONS[1:]} if mode == "gesture" else {},
     }
 
@@ -188,6 +190,35 @@ class HyprlandExecutor:
             # Spacing is between macro steps, never a per-click rate limit.
             if index + 1 < len(values) and cancel.wait(0.06):
                 return
+
+    def toggle_menu(self):
+        """Toggle the Omarchy app menu.
+
+        The menu is a shell surface, not an application window, so a
+        synthetic shortcut aimed at the focused window does not reach the
+        compositor's global binding. Use Omarchy's own CLI, which talks to
+        omarchy-shell directly. One short-lived process per press is cheap
+        and keeps this action independent of the user's keybindings.
+        """
+        command = shutil.which("omarchy-menu")
+        if not command:
+            raise RuntimeError("omarchy-menu is not available on PATH")
+        try:
+            completed = subprocess.run(
+                [command, "toggle", "root"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=2,
+                text=True,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("The Omarchy menu did not respond in time") from None
+        if completed.returncode != 0:
+            detail = (completed.stderr or completed.stdout or "").strip().splitlines()
+            suffix = f": {detail[-1][:160]}" if detail else ""
+            raise RuntimeError("The Omarchy menu could not be toggled" + suffix)
 
 
 class GestureTracker:
@@ -344,11 +375,23 @@ class DeviceSession:
             if time.monotonic() - created > 1:
                 continue  # never replay stale input after slow commands
             try:
-                app, address = self.executor.active_window()
+                try:
+                    app, address = self.executor.active_window()
+                except Exception:
+                    # The Omarchy menu is global, so it must also work from
+                    # the desktop where no application window is focused.
+                    app, address = "", ""
                 row = resolve_binding(self.rows, cid, app)
                 if row:
+                    if row["mode"] == "menu":
+                        if direction == "click":
+                            self.executor.toggle_menu()
+                            self.report("")
+                        continue
                     steps = row["shortcut"] if direction == "click" or row["mode"] == "shortcut" else row["gestures"].get(direction, "")
                     if steps:
+                        if not address:
+                            raise RuntimeError("No application window is focused")
                         self.executor.execute(steps, address, self.stop_event)
                         self.report("")
             except Exception as exc:

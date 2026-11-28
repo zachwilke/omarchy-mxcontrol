@@ -49,6 +49,14 @@ class AssignmentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             binding(mode="gesture", gestures={"up": "CTRL+;"})
 
+    def test_menu_binding_needs_no_shortcut(self):
+        row = actions.validate_binding({"device": "mouse", "control": "416", "app": "", "mode": "menu"})
+        self.assertEqual(row["mode"], "menu")
+        self.assertEqual(row["shortcut"], "")
+        self.assertEqual(row["gestures"], {})
+        with self.assertRaises(ValueError):
+            actions.validate_binding({"device": "mouse", "control": "416", "app": "", "mode": "command"})
+
     def test_store_roundtrip_and_symlink_rejected(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict("os.environ", {"XDG_CONFIG_HOME": temp}):
             self.assertEqual(mxctl.load_actions(), [])
@@ -119,6 +127,26 @@ class ExecutorTests(unittest.TestCase):
             actions.HyprlandExecutor(request).execute("\n".join(["CTRL+c"] * count), "0xab", cancel)
             self.assertEqual(cancel.wait.call_count, count - 1)
             self.assertEqual(request.call_count, count * 2)
+
+    def test_toggle_menu_runs_the_omarchy_cli(self):
+        completed = Mock(returncode=0, stdout="", stderr="")
+        with patch.object(actions.shutil, "which", return_value="/usr/bin/omarchy-menu"), \
+                patch.object(actions.subprocess, "run", return_value=completed) as run:
+            actions.HyprlandExecutor().toggle_menu()
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["/usr/bin/omarchy-menu", "toggle", "root"])
+
+    def test_toggle_menu_reports_cli_failure(self):
+        completed = Mock(returncode=1, stdout="", stderr="menu unavailable\n")
+        with patch.object(actions.shutil, "which", return_value="/usr/bin/omarchy-menu"), \
+                patch.object(actions.subprocess, "run", return_value=completed):
+            with self.assertRaisesRegex(RuntimeError, "menu unavailable"):
+                actions.HyprlandExecutor().toggle_menu()
+
+    def test_toggle_menu_requires_the_cli(self):
+        with patch.object(actions.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "not available"):
+                actions.HyprlandExecutor().toggle_menu()
 
     def test_stop_during_focus_query_does_not_dispatch(self):
         cancel = threading.Event()
@@ -320,7 +348,7 @@ class SessionTests(unittest.TestCase):
         key.set_diverted.assert_not_called()
         base.open_path.assert_not_called()
 
-    def live_session(self, executor=None):
+    def live_session(self, executor=None, rows=None):
         reader, writer = os.pipe()
         self.addCleanup(os.close, writer)
         base = Mock()
@@ -328,7 +356,7 @@ class SessionTests(unittest.TestCase):
         base.close.side_effect = os.close
         key = self.key(83)
         report = Mock()
-        session = actions.DeviceSession(base, self.device([key]), [binding()], report, executor)
+        session = actions.DeviceSession(base, self.device([key]), rows or [binding()], report, executor)
         self.addCleanup(session.close)
         return session, key, report, writer
 
@@ -357,6 +385,22 @@ class SessionTests(unittest.TestCase):
         os.write(writer, bytes([0x11, 255, 6, 0]) + bytes(16))
         self.assertTrue(executed.wait(1))
         executor.execute.assert_called_once_with("CTRL+c", "0xab", session.stop_event)
+
+    def test_menu_action_works_without_a_focused_window(self):
+        toggled = threading.Event()
+        executor = Mock()
+        executor.active_window.side_effect = RuntimeError("No application window is focused")
+        executor.toggle_menu.side_effect = lambda: toggled.set()
+        session, _, report, writer = self.live_session(executor, rows=[binding(mode="menu")])
+        os.write(writer, bytes([0x11, 255, 6, 0]) + struct.pack("!HHHH", 83, 0, 0, 0) + bytes(8))
+        deadline = time.monotonic() + 1
+        while not session.tracker.down and time.monotonic() < deadline:
+            time.sleep(0.001)
+        self.assertTrue(session.tracker.down)
+        os.write(writer, bytes([0x11, 255, 6, 0]) + bytes(16))
+        self.assertTrue(toggled.wait(1))
+        executor.execute.assert_not_called()
+        report.assert_called_with("")
 
     def test_listener_failure_never_restores_on_background_thread(self):
         session, key, report, writer = self.live_session()

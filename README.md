@@ -127,6 +127,8 @@ For sequences, enter one shortcut per line (up to eight), for example `CTRL+c` f
 
 For gestures, select **Directional gestures** on a supported control. Configure its click action and any of the four directions. An empty direction does nothing. Actions fire on release; a short movement is treated as a click. Motion is captured while a gesture-enabled button is held, including when an app override uses a simple shortcut. Complex multi-segment gestures, configurable delays, and app-launch steps are not implemented.
 
+Choose **Omarchy menu** to make a control toggle the Omarchy app menu instead of sending a shortcut. It runs `omarchy-menu toggle root`, the same command as the default `SUPER+SPACE` binding, so it also works from the desktop where no application window is focused. On an MX Master 4, assign it to the new haptic **Actions Ring** button (control `416`) to open the menu from the mouse.
+
 Assignments live in `~/.config/omarchy-mx/actions.json`, separately from hardware profiles. The helper automatically resumes saved assignments (and saved pointer acceleration) when the plugin loads. It uses Solaar's library and its own notification read handles; the Solaar GUI does not need to run. Controls already diverted to Solaar are rejected: set their rule handling to **Regular** first, and do not run a separate Solaar rule for the same control.
 
 The action runtime uses temporary diversion, verifies the device’s reported flags, and restores regular input when an assignment is removed or the helper exits normally. If the helper is forcibly killed or a device cannot acknowledge restoration, reconnect that device. After a device wakes or reconnects, a heartbeat checks/rearms its controls (up to 60 seconds). The UI reports listener/dispatch failures. Hardware testing across actual device models and transports remains necessary.
@@ -181,6 +183,7 @@ The panel’s **Install Solaar** button runs that same command in a terminal (`o
 | `hyprctl -j clients` | Populate the application picker when settings opens | User |
 | Hyprland command socket: `j/activewindow` | Resolve and verify an action’s target window | User |
 | Hyprland command socket: `/dispatch hl.dsp.send_shortcut(...)` | Run a user-configured shortcut | User |
+| `omarchy-menu toggle root` | Run the **Omarchy menu** action | User |
 | `omarchy-launch-tui omarchy pkg add solaar` | **Install Solaar** button | User; you confirm the package install |
 | `omarchy-launch-tui sudo bash -lc 'udevadm control --reload-rules && udevadm trigger'` | **Reload udev** button | You type your password in a terminal. Never run automatically. |
 

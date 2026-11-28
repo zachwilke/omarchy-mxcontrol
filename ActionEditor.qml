@@ -105,7 +105,10 @@ Column {
       label: "Control"
       value: editor.control
       options: [{ value: "", label: "Choose a button or key" }].concat(editor.supported.map(function(c) { return { value: c.key, label: c.label } }))
-      onChanged: function(value) { editor.control = value; if (!editor.gestureCapable) editor.mode = "shortcut" }
+      onChanged: function(value) {
+        editor.control = value
+        if (editor.mode === "gesture" && !editor.gestureCapable) editor.mode = "shortcut"
+      }
     }
     Dropdown {
       width: parent.width
@@ -124,17 +127,30 @@ Column {
     }
     ButtonGroup {
       width: parent.width
-      options: editor.gestureCapable ? [{value: "shortcut", label: "Shortcut / sequence"}, {value: "gesture", label: "Directional gestures"}] : [{value: "shortcut", label: "Shortcut / sequence"}]
+      options: [{value: "shortcut", label: "Shortcut / sequence"}]
+        .concat(editor.gestureCapable ? [{value: "gesture", label: "Directional gestures"}] : [])
+        .concat([{value: "menu", label: "Omarchy menu"}])
       value: editor.mode
       onChanged: function(value) { editor.mode = value }
     }
     Text {
+      visible: editor.mode === "menu"
+      width: parent.width
+      text: "Toggles the Omarchy app menu (the same menu as SUPER+SPACE). Works from the desktop too."
+      color: editor.muted
+      font.family: Style.font.family
+      font.pixelSize: Style.font.bodySmall
+      wrapMode: Text.WordWrap
+    }
+    Text {
+      visible: editor.mode !== "menu"
       text: editor.mode === "gesture" ? "Click action" : "Shortcut steps"
       color: editor.muted
       font.family: Style.font.family
       font.pixelSize: Style.font.caption
     }
     TextArea {
+      visible: editor.mode !== "menu"
       width: parent.width
       implicitHeight: Style.space(76)
       text: editor.steps
@@ -155,6 +171,7 @@ Column {
       Accessible.name: "Shortcut steps"
     }
     Button {
+      visible: editor.mode !== "menu"
       text: editor.recording ? "Press a shortcut · Esc to cancel" : "Record shortcut"
       bordered: true
       focusable: true
@@ -162,6 +179,7 @@ Column {
       onClicked: { editor.recording = !editor.recording; if (editor.recording) editor.forceActiveFocus() }
     }
     Flow {
+      visible: editor.mode !== "menu"
       width: parent.width
       spacing: Style.space(6)
       Repeater {
@@ -213,9 +231,9 @@ Column {
         text: "Save assignment"
         bordered: true
         focusable: true
-        enabled: !!editor.control && editor.steps.trim() !== "" && service.hidppReady
+        enabled: !!editor.control && (editor.mode === "menu" || editor.steps.trim() !== "") && service.hidppReady
         opacity: enabled ? 1 : 0.4
-        onClicked: service.saveAction({ device: String(device.id), control: editor.control, app: editor.scope.trim(), mode: editor.mode, shortcut: editor.steps, gestures: editor.directions })
+        onClicked: service.saveAction({ device: String(device.id), control: editor.control, app: editor.scope.trim(), mode: editor.mode, shortcut: editor.mode === "menu" ? "" : editor.steps, gestures: editor.directions })
       }
       Text {
         anchors.verticalCenter: parent.verticalCenter
@@ -261,7 +279,7 @@ Column {
           }
           Text {
             width: parent.width
-            text: (modelData.app || "All apps") + " · " + (modelData.mode === "gesture" ? "Gestures" : modelData.shortcut.replace(/\n/g, " → "))
+            text: (modelData.app || "All apps") + " · " + (modelData.mode === "menu" ? "Omarchy menu" : (modelData.mode === "gesture" ? "Gestures" : modelData.shortcut.replace(/\n/g, " → ")))
             textFormat: Text.PlainText
             elide: Text.ElideRight
             color: editor.muted
