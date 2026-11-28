@@ -68,8 +68,9 @@ Nothing in `~/.config/hypr/` or the rest of `~/.config/omarchy/` is rewritten ex
 
 | Input | Action |
 | --- | --- |
-| Left click | Open or close the bar popover |
-| Right click | Re-read everything live from the device (bypasses the settings cache) |
+| Left click | Open or close the bar summary popover |
+| Right click | Open the full settings window |
+| Middle click | Re-read everything live from the device (bypasses the settings cache) |
 | Hover **i** | Explain that setting |
 | Escape | Close the popover or settings window |
 | `j` / `k` | Move the popover cursor |
