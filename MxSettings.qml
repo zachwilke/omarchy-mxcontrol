@@ -252,6 +252,17 @@ Item {
                 }
               }
             }
+            Button {
+              width: parent.width
+              text: "Close"
+              iconText: "󰅖"
+              leftAlign: true
+              verticalPadding: Style.space(12)
+              bordered: true
+              focusable: true
+              tooltipText: "Close MX Control"
+              onClicked: root.requestClose()
+            }
           }
         }
 
@@ -330,6 +341,14 @@ Item {
                 focusable: true
                 onClicked: root.section = modelData.key
               }
+            }
+            Button {
+              text: "Close"
+              iconText: "󰅖"
+              bordered: true
+              focusable: true
+              tooltipText: "Close MX Control"
+              onClicked: root.requestClose()
             }
           }
         }

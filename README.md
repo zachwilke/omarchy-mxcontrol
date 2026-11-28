@@ -73,6 +73,7 @@ Nothing in `~/.config/hypr/` or the rest of `~/.config/omarchy/` is rewritten ex
 | Middle click | Re-read everything live from the device (bypasses the settings cache) |
 | Hover **i** | Explain that setting |
 | Escape | Close the popover or settings window |
+| Sidebar **Close** | Close the settings window |
 | `j` / `k` | Move the popover cursor |
 | Enter | Activate the focused control |
 | `r` in the popover / Ctrl+R in settings | Refresh |
