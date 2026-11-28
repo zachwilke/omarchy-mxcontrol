@@ -68,10 +68,12 @@ Nothing in `~/.config/hypr/` or the rest of `~/.config/omarchy/` is rewritten ex
 
 | Input | Action |
 | --- | --- |
-| Left click | Open or close the bar popover |
-| Right click | Re-read everything live from the device (bypasses the settings cache) |
+| Left click | Open or close the bar summary popover |
+| Right click | Open the full settings window |
+| Middle click | Re-read everything live from the device (bypasses the settings cache) |
 | Hover **i** | Explain that setting |
 | Escape | Close the popover or settings window |
+| Sidebar **Close** | Close the settings window |
 | `j` / `k` | Move the popover cursor |
 | Enter | Activate the focused control |
 | `r` in the popover / Ctrl+R in settings | Refresh |
@@ -83,6 +85,31 @@ omarchy-shell shell hide io.github.zachwilke.mx
 ```
 
 `summon` opens the **settings window** (remaps, divert/gestures, keyboard extras, profiles). The bar icon still opens the lean popover.
+
+### Open from a shortcut or app launcher
+
+The settings window is the plugin's panel, so it can be summoned from a keybinding or a desktop entry.
+
+Example Hyprland binding in `~/.config/hypr/bindings.lua`:
+
+```lua
+o.bind("SUPER + CTRL + M", "MX Control", "omarchy-shell shell summon io.github.zachwilke.mx '{}'")
+```
+
+Example desktop entry at `~/.local/share/applications/mx-control.desktop`:
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=MX Control
+Comment=Logitech MX mouse settings and actions
+Exec=omarchy-shell shell summon io.github.zachwilke.mx {}
+Icon=input-mouse
+Terminal=false
+Categories=Settings;HardwareSettings;
+```
+
+Omarchy's app launcher reads the desktop entry automatically. The bar icon still opens the lean popover.
 
 ### Bar popover
 
@@ -119,13 +146,36 @@ Under the hood the helper builds a libinput custom acceleration curve scaled to 
 
 ### Software actions
 
-Open **Buttons & actions** (or **Keys & actions**), choose a control, leave **Application** at **All apps**, and record a shortcut or select a preset. Save it to activate the action. You can then save overrides for individual apps. An All apps action is required so the control remains useful outside those apps; removing it also removes that control’s app overrides.
+Open **Buttons & actions** (or **Keys & actions**), choose a control, leave **Application** at **All apps**, and pick a mode. Save it to activate the action. You can then save overrides for individual apps. An All apps action is required so the control remains useful outside those apps; removing it also removes that control’s app overrides.
+
+The modes are:
+
+- **Shortcut / sequence** — a key chord, or up to eight shortcuts (one per line).
+- **Directional gestures** — click plus up, down, left, and right. Each field accepts a shortcut or one action line (see the syntax below).
+- **Omarchy menu** — toggle, summon, or close the Omarchy menu. Pick a route such as `root`, `system`, `theme`, or a custom submenu id. This runs the menu plugin directly, so it works from the desktop too.
+- **Omarchy command** — a built-in action such as night light, idle, bar, screenshots, OCR, clipboard, emoji, lock, logout, reboot, or shutdown.
+- **Launch app** — browser, terminal, files, editor, Spotify, Signal, 1Password, the Omarchy manual, the screensaver, a system-info TUI, or a URL as a web app.
+- **Action sequence** — mix the above, one action per line.
+
+The **Action sequence** syntax is:
+
+```text
+CTRL+c
+menu toggle system
+command nightlight-toggle
+launch browser
+launch webapp https://youtube.com
+```
+
+A line without a prefix is a shortcut. Supported prefixes are `menu`, `command`, `launch`, and `shortcut`. Menu steps use `menu <toggle|summon|close> [route]`. Shortcut steps still target the window that was focused when the action started, so put them before a menu or launch step.
 
 The recorder handles letters, numbers, F1–F12, and common navigation keys. Other key names, such as `XF86AudioPlay`, can be entered manually.
 
-For sequences, enter one shortcut per line (up to eight), for example `CTRL+c` followed by `CTRL+Tab`. Steps are separated by 60 ms. They target the same window, and execution stops if focus changes. These are application shortcuts, not arbitrary shell commands or compositor bindings.
+Shortcut steps are separated by 60 ms and target the same window; execution stops if focus changes. The built-in actions are fixed Omarchy commands, not arbitrary shell execution.
 
-For gestures, select **Directional gestures** on a supported control. Configure its click action and any of the four directions. An empty direction does nothing. Actions fire on release; a short movement is treated as a click. Motion is captured while a gesture-enabled button is held, including when an app override uses a simple shortcut. Complex multi-segment gestures, configurable delays, and app-launch steps are not implemented.
+For gestures, select **Directional gestures** on a supported control. Actions fire on release; a short movement is treated as a click. The click field can be a mixed sequence, and each direction can be a shortcut or one action line. Complex multi-segment gestures and configurable delays are not implemented.
+
+On an MX Master 4, the new haptic Actions Ring button appears as control `416`; assign it any of the modes above to use it from the mouse.
 
 Assignments live in `~/.config/omarchy-mx/actions.json`, separately from hardware profiles. The helper automatically resumes saved assignments (and saved pointer acceleration) when the plugin loads. It uses Solaar's library and its own notification read handles; the Solaar GUI does not need to run. Controls already diverted to Solaar are rejected: set their rule handling to **Regular** first, and do not run a separate Solaar rule for the same control.
 
@@ -181,6 +231,9 @@ The panel’s **Install Solaar** button runs that same command in a terminal (`o
 | `hyprctl -j clients` | Populate the application picker when settings opens | User |
 | Hyprland command socket: `j/activewindow` | Resolve and verify an action’s target window | User |
 | Hyprland command socket: `/dispatch hl.dsp.send_shortcut(...)` | Run a user-configured shortcut | User |
+| `omarchy-menu <verb> [route]` | Run the **Omarchy menu** action | User |
+| `omarchy <built-in command>` | Run an **Omarchy command** action | User |
+| `omarchy launch <target>` | Run a **Launch app** action | User |
 | `omarchy-launch-tui omarchy pkg add solaar` | **Install Solaar** button | User; you confirm the package install |
 | `omarchy-launch-tui sudo bash -lc 'udevadm control --reload-rules && udevadm trigger'` | **Reload udev** button | You type your password in a terminal. Never run automatically. |
 

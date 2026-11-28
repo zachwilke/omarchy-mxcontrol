@@ -45,8 +45,10 @@ Item {
       if (typeof mx.refreshApplications === "function") mx.refreshApplications()
       if (payloadJson) {
         try {
-          var parsed = JSON.parse(String(payloadJson))
+          var parsed = typeof payloadJson === "string" ? JSON.parse(payloadJson) : payloadJson
           if (parsed && parsed.device) mx.selectDevice(parsed.device)
+          if (parsed && parsed.section && navigation.some(function(page) { return page.key === parsed.section }))
+            section = parsed.section
         } catch (e) { /* ignore */ }
       }
     }
@@ -250,6 +252,17 @@ Item {
                 }
               }
             }
+            Button {
+              width: parent.width
+              text: "Close"
+              iconText: "󰅖"
+              leftAlign: true
+              verticalPadding: Style.space(12)
+              bordered: true
+              focusable: true
+              tooltipText: "Close MX Control"
+              onClicked: root.requestClose()
+            }
           }
         }
 
@@ -328,6 +341,14 @@ Item {
                 focusable: true
                 onClicked: root.section = modelData.key
               }
+            }
+            Button {
+              text: "Close"
+              iconText: "󰅖"
+              bordered: true
+              focusable: true
+              tooltipText: "Close MX Control"
+              onClicked: root.requestClose()
             }
           }
         }

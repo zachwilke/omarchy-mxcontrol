@@ -12,14 +12,160 @@ import os
 import queue
 import re
 import select
+import shutil
 import socket
 import struct
+import subprocess
 import threading
 import time
+from urllib.parse import urlsplit
 
 DIRECTIONS = ("click", "up", "down", "left", "right")
 MODIFIERS = {"CTRL": "CTRL", "CONTROL": "CTRL", "ALT": "ALT", "SHIFT": "SHIFT", "SUPER": "SUPER", "META": "SUPER"}
 MAX_BINDINGS = 128
+MAX_STEPS = 16
+MENU_VERBS = ("toggle", "summon", "close")
+ROUTE_RE = re.compile(r"[A-Za-z0-9_.-]{1,80}")
+
+# Built-in actions. Each entry is (omarchy arguments, UI label). Arbitrary
+# shell commands are deliberately not accepted: the store is user data, but
+# this keeps a crafted action from turning into command execution.
+OMARCHY_COMMANDS = {
+    "nightlight-toggle": (["toggle", "nightlight"], "Toggle night light"),
+    "idle-toggle": (["toggle", "idle"], "Toggle idle / stay awake"),
+    "idle-stay-awake": (["toggle", "idle", "stay-awake"], "Stay awake"),
+    "bar-toggle": (["toggle", "bar"], "Toggle the bar"),
+    "fullscreen-desktop-toggle": (["toggle", "fullscreen", "desktop"], "Toggle full-screen desktop"),
+    "animations-toggle": (["toggle", "animations"], "Toggle animations"),
+    "notifications-silence": (["toggle", "notification", "silencing"], "Toggle do not disturb"),
+    "screensaver-toggle": (["toggle", "screensaver"], "Toggle screensaver"),
+    "suspend-toggle": (["toggle", "suspend"], "Toggle suspend"),
+    "theme-sync-toggle": (["toggle", "theme", "sync"], "Toggle theme sync"),
+    "screenshot-region": (["capture", "screenshot", "region"], "Screenshot: region"),
+    "screenshot-smart": (["capture", "screenshot", "smart"], "Screenshot: smart"),
+    "screenshot-window": (["capture", "screenshot", "windows"], "Screenshot: window"),
+    "screenshot-fullscreen": (["capture", "screenshot", "fullscreen"], "Screenshot: full screen"),
+    "screenshot-scroll": (["capture", "screenshot", "scroll"], "Screenshot: scrolling"),
+    "ocr-text": (["capture", "text"], "Copy text from screen (OCR)"),
+    "qr-scan": (["capture", "qr"], "Scan a QR code"),
+    "screenrecord-start": (["capture", "screenrecording", "--fullscreen"], "Start screen recording"),
+    "screenrecord-stop": (["capture", "screenrecording", "--stop-recording"], "Stop screen recording"),
+    "clipboard": (["menu", "clipboard"], "Open the clipboard"),
+    "emoji": (["menu", "emoji"], "Open the emoji picker"),
+    "keybindings": (["menu", "keybindings"], "Open keybindings"),
+    "lock": (["system", "lock"], "Lock the system"),
+    "logout": (["system", "logout"], "Log out"),
+    "reboot": (["system", "reboot"], "Reboot"),
+    "shutdown": (["system", "shutdown"], "Shut down"),
+}
+
+LAUNCH_TARGETS = {
+    "browser": (["launch", "browser"], "Default browser"),
+    "terminal": (["launch", "terminal"], "Terminal"),
+    "files": (["launch", "files"], "Files"),
+    "editor": (["launch", "editor"], "Editor"),
+    "spotify": (["launch", "spotify"], "Spotify"),
+    "signal": (["launch", "signal"], "Signal"),
+    "1password": (["launch", "1password"], "1Password"),
+    "discord-community": (["launch", "discord", "community"], "Discord community"),
+    "manual": (["launch", "manual"], "Omarchy manual"),
+    "about": (["launch", "about"], "System info"),
+    "screensaver": (["launch", "screensaver"], "Screensaver"),
+    "webapp": (["launch", "webapp"], "Web app"),
+}
+
+MENU_ROUTES = ("root", "system", "theme", "keybindings", "region", "about")
+
+
+def action_options():
+    """Options for the action editor; served with the status snapshot."""
+    return {
+        "commands": [{"value": key, "label": label} for key, (_, label) in OMARCHY_COMMANDS.items()],
+        "launchers": [{"value": key, "label": label} for key, (_, label) in LAUNCH_TARGETS.items()],
+        "menuRoutes": list(MENU_ROUTES),
+    }
+
+
+def menu_route(value):
+    route = str(value or "root").strip()
+    if not ROUTE_RE.fullmatch(route):
+        raise ValueError("Use a menu route such as root or system")
+    return route
+
+
+def menu_step(verb, route="root"):
+    verb = str(verb or "toggle").strip().lower()
+    if verb not in MENU_VERBS:
+        raise ValueError("Choose toggle, summon, or close")
+    return {"type": "menu", "verb": verb, "route": "" if verb == "close" else menu_route(route)}
+
+
+def command_step(value):
+    command_id = str(value or "").strip()
+    if command_id not in OMARCHY_COMMANDS:
+        raise ValueError("Choose a supported Omarchy command")
+    return {"type": "command", "command": command_id}
+
+
+def launch_step(target, url=""):
+    key = str(target or "").strip()
+    if key not in LAUNCH_TARGETS:
+        raise ValueError("Choose a supported launcher")
+    value = str(url or "").strip()
+    if key == "webapp":
+        parsed = urlsplit(value)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError("Enter an http(s) URL for the web app")
+    else:
+        value = ""
+    return {"type": "launch", "target": key, "url": value}
+
+
+def validate_step(raw):
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid action step")
+    kind = raw.get("type")
+    if kind == "shortcut":
+        return {"type": "shortcut", "shortcut": shortcut(raw.get("shortcut", ""))}
+    if kind == "menu":
+        return menu_step(raw.get("verb"), raw.get("route", "root"))
+    if kind == "command":
+        return command_step(raw.get("command"))
+    if kind == "launch":
+        return launch_step(raw.get("target"), raw.get("url", ""))
+    raise ValueError("Unknown action step")
+
+
+def parse_step_line(line):
+    text = line.strip()
+    if not text or text.startswith("#"):
+        return None
+    head, _, rest = text.partition(" ")
+    kind = head.lower()
+    rest = rest.strip()
+    if kind == "shortcut":
+        return {"type": "shortcut", "shortcut": shortcut(rest)}
+    if kind == "menu":
+        parts = rest.split()
+        return menu_step(parts[0] if parts else "toggle", parts[1] if len(parts) > 1 else "root")
+    if kind == "command":
+        return command_step(rest)
+    if kind == "launch":
+        target, _, url = rest.partition(" ")
+        return launch_step(target, url)
+    return {"type": "shortcut", "shortcut": shortcut(text)}
+
+
+def steps_from_text(value):
+    if isinstance(value, list):
+        steps = [validate_step(step) for step in value]
+    elif isinstance(value, str):
+        steps = [step for step in (parse_step_line(line) for line in value.splitlines()) if step]
+    else:
+        raise ValueError("Action steps must be text or a list")
+    if not 1 <= len(steps) <= MAX_STEPS:
+        raise ValueError(f"Enter between one and {MAX_STEPS} actions, one per line")
+    return steps
 
 
 def shortcut(text):
@@ -62,17 +208,73 @@ def validate_binding(raw):
     app = str(raw.get("app") or "").strip()
     if len(app) > 160 or any(ord(c) < 32 for c in app):
         raise ValueError("Invalid application class")
-    mode = raw.get("mode", "shortcut")
-    if mode not in ("shortcut", "gesture"):
-        raise ValueError("Choose shortcut or gestures")
-    gestures = raw.get("gestures") or {}
-    if mode == "gesture" and not isinstance(gestures, dict):
-        raise ValueError("Invalid gestures")
-    return {
-        "device": device, "control": str(int(control)), "app": app,
-        "mode": mode, "shortcut": sequence(raw.get("shortcut", "")),
-        "gestures": {d: sequence(gestures[d]) if gestures.get(d) else "" for d in DIRECTIONS[1:]} if mode == "gesture" else {},
-    }
+    mode = str(raw.get("mode", "shortcut"))
+    if mode not in ("shortcut", "gesture", "menu", "command", "launch", "sequence"):
+        raise ValueError("Choose shortcut, gestures, a menu action, a command, a launcher, or a sequence")
+    row = {"device": device, "control": str(int(control)), "app": app, "mode": mode,
+           "shortcut": "", "gestures": {}}
+    if mode == "shortcut":
+        row["shortcut"] = sequence(raw.get("shortcut", ""))
+    elif mode == "gesture":
+        row["shortcut"] = steps_text(steps_from_text(raw.get("shortcut", "")))
+        gestures = raw.get("gestures") or {}
+        if not isinstance(gestures, dict):
+            raise ValueError("Invalid gestures")
+        row["gestures"] = {
+            direction: steps_text(steps_from_text(gestures[direction])) if gestures.get(direction) else ""
+            for direction in DIRECTIONS[1:]
+        }
+    elif mode == "menu":
+        step = menu_step(raw.get("verb", "toggle"), raw.get("route", "root"))
+        row["verb"], row["route"] = step["verb"], step["route"]
+    elif mode == "command":
+        row["command"] = command_step(raw.get("command"))["command"]
+    elif mode == "launch":
+        step = launch_step(raw.get("target"), raw.get("url", ""))
+        row["target"], row["url"] = step["target"], step["url"]
+    elif mode == "sequence":
+        row["steps"] = steps_from_text(raw.get("sequence") if raw.get("sequence") is not None else raw.get("steps", ""))
+    return row
+
+
+def steps_text(steps):
+    lines = []
+    for step in steps:
+        kind = step.get("type")
+        if kind == "shortcut":
+            lines.append(step["shortcut"])
+        elif kind == "menu":
+            lines.append("menu " + step["verb"] + ((" " + step["route"]) if step.get("route") else ""))
+        elif kind == "command":
+            lines.append("command " + step["command"])
+        elif kind == "launch":
+            lines.append("launch " + step["target"] + ((" " + step["url"]) if step.get("url") else ""))
+    return "\n".join(lines)
+
+
+def binding_steps(row, direction):
+    """Expand a stored binding into executable steps for one input."""
+    mode = row.get("mode", "shortcut")
+    # Only gesture mode assigns meaning to movement. A click is the same
+    # input as a normal button press for every other mode.
+    if direction != "click" and mode != "gesture":
+        return []
+    if mode == "shortcut":
+        return [{"type": "shortcut", "shortcut": value} for value in row.get("shortcut", "").splitlines() if value]
+    if mode == "gesture":
+        if direction == "click":
+            return steps_from_text(row.get("shortcut", ""))
+        value = (row.get("gestures") or {}).get(direction, "")
+        return steps_from_text(value) if value else []
+    if mode == "menu":
+        return [menu_step(row.get("verb", "toggle"), row.get("route", "root"))]
+    if mode == "command":
+        return [{"type": "command", "command": row["command"]}]
+    if mode == "launch":
+        return [{"type": "launch", "target": row["target"], "url": row.get("url", "")}]
+    if mode == "sequence":
+        return [validate_step(step) for step in row.get("steps") or []]
+    return []
 
 
 def binding_key(row):
@@ -168,25 +370,107 @@ class HyprlandExecutor:
             raise RuntimeError("No application window is focused")
         return str(data.get("class") or ""), address
 
+    def send_shortcut(self, value, address, cancel):
+        _, current = self.active_window()
+        if current != address:
+            raise RuntimeError("Action stopped because the focused window changed")
+        tokens = shortcut(value).split("+")
+        arg = "hl.dsp.send_shortcut({ mods = %s, key = %s, window = %s })" % (
+            json.dumps(" ".join(tokens[:-1])), json.dumps(tokens[-1]), json.dumps("address:" + address))
+        # A stop can arrive while the focus query is in progress.
+        if cancel.is_set():
+            return
+        result = self.request("/dispatch " + arg)
+        if result.strip().lower() not in ("", "ok"):
+            raise RuntimeError("Hyprland could not send the shortcut: " + result.strip()[:160])
+
     def execute(self, steps, address, cancel):
         values = steps.splitlines()
         for index, value in enumerate(values):
             if cancel.is_set():
                 return
-            _, current = self.active_window()
-            if current != address:
-                raise RuntimeError("Action stopped because the focused window changed")
-            tokens = shortcut(value).split("+")
-            arg = "hl.dsp.send_shortcut({ mods = %s, key = %s, window = %s })" % (
-                json.dumps(" ".join(tokens[:-1])), json.dumps(tokens[-1]), json.dumps("address:" + address))
-            # A stop can arrive while the focus query is in progress.
-            if cancel.is_set():
-                return
-            result = self.request("/dispatch " + arg)
-            if result.strip().lower() not in ("", "ok"):
-                raise RuntimeError("Hyprland could not send the shortcut: " + result.strip()[:160])
+            self.send_shortcut(value, address, cancel)
             # Spacing is between macro steps, never a per-click rate limit.
             if index + 1 < len(values) and cancel.wait(0.06):
+                return
+
+    def run_process(self, argv, label, timeout=2, capture=True):
+        try:
+            completed = subprocess.run(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                stderr=subprocess.PIPE if capture else subprocess.DEVNULL,
+                timeout=timeout,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError:
+            raise RuntimeError(f"{label} is not available") from None
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"{label} did not respond in time") from None
+        except OSError as exc:
+            raise RuntimeError(f"{label} could not start: {exc}") from None
+        if completed.returncode != 0:
+            detail = (completed.stderr or completed.stdout or "").strip().splitlines() if capture else []
+            suffix = f": {detail[-1][:160]}" if detail else ""
+            raise RuntimeError(f"{label} failed" + suffix)
+
+    def omarchy_argv(self, args):
+        command = shutil.which("omarchy")
+        if not command:
+            raise RuntimeError("omarchy is not available on PATH")
+        return [command] + list(args)
+
+    def toggle_menu(self, verb="toggle", route="root"):
+        """Toggle the Omarchy app menu.
+
+        The menu is a shell surface, not an application window, so a
+        synthetic shortcut aimed at the focused window does not reach the
+        compositor's global binding. Use Omarchy's own CLI, which talks to
+        omarchy-shell directly. One short-lived process per press is cheap
+        and keeps this action independent of the user's keybindings.
+        """
+        command = shutil.which("omarchy-menu")
+        if not command:
+            raise RuntimeError("omarchy-menu is not available on PATH")
+        verb = str(verb or "toggle")
+        argv = [command, "close"] if verb == "close" else [command, verb, menu_route(route)]
+        self.run_process(argv, "The Omarchy menu")
+
+    def run_command(self, command_id):
+        spec = OMARCHY_COMMANDS.get(str(command_id or ""))
+        if not spec:
+            raise RuntimeError("That Omarchy command is not supported")
+        self.run_process(self.omarchy_argv(spec[0]), "The Omarchy command", timeout=5, capture=False)
+
+    def launch(self, target, url=""):
+        spec = LAUNCH_TARGETS.get(str(target or ""))
+        if not spec:
+            raise RuntimeError("That launcher is not supported")
+        argv = list(spec[0])
+        if target == "webapp":
+            argv.append(launch_step(target, url)["url"])
+        self.run_process(self.omarchy_argv(argv), "The launcher", timeout=5, capture=False)
+
+    def run_steps(self, steps, address, cancel):
+        for index, step in enumerate(steps):
+            if cancel.is_set():
+                return
+            kind = step.get("type")
+            if kind == "shortcut":
+                if not address:
+                    raise RuntimeError("No application window is focused")
+                self.send_shortcut(step["shortcut"], address, cancel)
+            elif kind == "menu":
+                self.toggle_menu(step.get("verb", "toggle"), step.get("route", "root"))
+            elif kind == "command":
+                self.run_command(step.get("command"))
+            elif kind == "launch":
+                self.launch(step.get("target"), step.get("url", ""))
+            else:
+                raise RuntimeError("Unknown action step")
+            if index + 1 < len(steps) and cancel.wait(0.06):
                 return
 
 
@@ -344,12 +628,18 @@ class DeviceSession:
             if time.monotonic() - created > 1:
                 continue  # never replay stale input after slow commands
             try:
-                app, address = self.executor.active_window()
+                try:
+                    app, address = self.executor.active_window()
+                except Exception:
+                    # The Omarchy menu and built-in actions are global, so
+                    # they must also work from the desktop where no
+                    # application window is focused.
+                    app, address = "", ""
                 row = resolve_binding(self.rows, cid, app)
                 if row:
-                    steps = row["shortcut"] if direction == "click" or row["mode"] == "shortcut" else row["gestures"].get(direction, "")
+                    steps = binding_steps(row, direction)
                     if steps:
-                        self.executor.execute(steps, address, self.stop_event)
+                        self.executor.run_steps(steps, address, self.stop_event)
                         self.report("")
             except Exception as exc:
                 self.report(str(exc))
@@ -378,13 +668,14 @@ class DeviceSession:
 
 
 class ActionRuntime:
-    def __init__(self, base, identity, factory=DeviceSession, clock=time.monotonic):
+    def __init__(self, base, identity, factory=DeviceSession, clock=time.monotonic, online=None):
         self.base, self.identity, self.factory = base, identity, factory
         self.sessions = {}
         self.error = ""
         self.bindings = []
         self.clock = clock
         self.retries = {}
+        self.online = online or (lambda device: bool(getattr(device, "online", False)))
         self.wakeup = WakePipe()
 
     def report(self, message):
@@ -407,7 +698,7 @@ class ActionRuntime:
         if rows != self.bindings:
             self.retries.clear()
         self.bindings = rows
-        desired = {self.identity(d): d for d in devices if getattr(d, "online", False)}
+        desired = {self.identity(d): d for d in devices if self.online(d)}
         grouped = {did: [r for r in rows if r["device"] == did] for did in desired}
         self.retries = {did: retry for did, retry in self.retries.items() if grouped.get(did)}
         for did in list(self.sessions):

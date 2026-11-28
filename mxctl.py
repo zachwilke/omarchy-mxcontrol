@@ -1195,6 +1195,7 @@ def apply_setting(setting, key, value):
 
 
 def discover_payload() -> dict:
+    from mxactions import action_options
     hid_devices, adapters = scan_hidraw_with_battery()
     installed = solaar_available()
     visible = hid_devices + adapters
@@ -1209,6 +1210,7 @@ def discover_payload() -> dict:
         "importError": "" if installed else "logitech_receiver not found",
         "devices": hid_devices,
         "adapters": adapters,
+        "actionOptions": action_options(),
         "serving": False,
     }
 
@@ -1234,6 +1236,7 @@ def progress_payload(done: int, total: int, label: str = "", phase: str = "hidpp
 
 
 def status_from_described(described, hid_devices, adapters, permission_error, last_error: str = "") -> dict:
+    from mxactions import action_options
     devices = merge_discovery(described, hid_devices)
     accessible = any(item.get("accessible") for item in devices + adapters) or bool(described)
     message = ""
@@ -1254,6 +1257,7 @@ def status_from_described(described, hid_devices, adapters, permission_error, la
         "permissionError": permission_error,
         "devices": devices,
         "adapters": adapters,
+        "actionOptions": action_options(),
         "serving": True,
         "lastError": plain_hid_text(last_error),
         "progress": progress_payload(len(described), len(described), "", "idle"),
@@ -2007,7 +2011,20 @@ def serve_command() -> int:
     opened, permission_error = open_devices(mods)
     from mxactions import ActionRuntime
     from mxpointer import PointerRuntime
-    actions = ActionRuntime(mods["base"], device_id)
+    actions = None
+    def online_for_actions(dev):
+        # The cached `online` flag is not updated when a sleeping device
+        # wakes. Ping only devices that actually have a saved binding, so an
+        # idle device never wakes just for the heartbeat.
+        if getattr(dev, "online", False):
+            return True
+        if actions is None:
+            return False
+        did = device_id(dev)
+        if not any(row.get("device") == did for row in actions.bindings):
+            return False
+        return device_is_online(dev)
+    actions = ActionRuntime(mods["base"], device_id, online=online_for_actions)
     pointer = PointerRuntime()
     last_error = ""
     try:

@@ -42,7 +42,8 @@ function emptyStatus(message) {
     profiles: [],
     hasPointer: false,
     pointer: {},
-    pointerRuntime: {}
+    pointerRuntime: {},
+    actionOptions: { commands: [], launchers: [], menuRoutes: [] }
   }
 }
 
@@ -94,7 +95,14 @@ function parseStatus(raw) {
       profiles: Array.isArray(data.profiles) ? data.profiles : [],
       hasPointer: data.hasPointer === true || !!(data.pointer && typeof data.pointer === "object" && Object.keys(data.pointer).length > 0),
       pointer: data.pointer && typeof data.pointer === "object" ? data.pointer : {},
-      pointerRuntime: data.pointerRuntime && typeof data.pointerRuntime === "object" ? data.pointerRuntime : {}
+      pointerRuntime: data.pointerRuntime && typeof data.pointerRuntime === "object" ? data.pointerRuntime : {},
+      actionOptions: data.actionOptions && typeof data.actionOptions === "object"
+        ? {
+            commands: Array.isArray(data.actionOptions.commands) ? data.actionOptions.commands : [],
+            launchers: Array.isArray(data.actionOptions.launchers) ? data.actionOptions.launchers : [],
+            menuRoutes: Array.isArray(data.actionOptions.menuRoutes) ? data.actionOptions.menuRoutes : []
+          }
+        : { commands: [], launchers: [], menuRoutes: [] }
     }
   } catch (e) {
     return emptyStatus("Failed to parse device status")
@@ -1103,6 +1111,100 @@ function optionLabel(option) {
   return String(option)
 }
 
+function stepText(step) {
+  if (!step || typeof step !== "object") return ""
+  if (step.type === "shortcut") return String(step.shortcut || "")
+  if (step.type === "menu") return "menu " + String(step.verb || "toggle") + (step.route ? (" " + String(step.route)) : "")
+  if (step.type === "command") return "command " + String(step.command || "")
+  if (step.type === "launch") return "launch " + String(step.target || "") + (step.url ? (" " + String(step.url)) : "")
+  return ""
+}
+
+function stepsText(steps) {
+  var list = Array.isArray(steps) ? steps : []
+  var lines = []
+  for (var i = 0; i < list.length; i++) {
+    var line = stepText(list[i])
+    if (line) lines.push(line)
+  }
+  return lines.join("\n")
+}
+
+function actionSummary(row) {
+  if (!row || typeof row !== "object") return ""
+  if (row.mode === "menu") return "Menu · " + String(row.verb || "toggle") + (row.verb === "close" ? "" : (" · " + String(row.route || "root")))
+  if (row.mode === "command") return "Command · " + String(row.command || "")
+  if (row.mode === "launch") return "Launch · " + String(row.target || "") + (row.url ? (" · " + String(row.url)) : "")
+  if (row.mode === "sequence") {
+    var steps = Array.isArray(row.steps) ? row.steps : []
+    return steps.length + (steps.length === 1 ? " action" : " actions") + (steps.length ? (": " + stepText(steps[0])) : "")
+  }
+  if (row.mode === "gesture") return "Gestures"
+  return String(row.shortcut || "").replace(/\n/g, " → ")
+}
+
+var MASTER_LABELS = {
+  "82": "Middle button",
+  "83": "Back button",
+  "86": "Forward button",
+  "195": "Gesture button",
+  "196": "SmartShift button"
+}
+
+var MASTER_PRESETS = {
+  "82": [
+    { label: "Copy", mode: "shortcut", shortcut: "CTRL+c" },
+    { label: "Paste", mode: "shortcut", shortcut: "CTRL+v" },
+    { label: "Undo", mode: "shortcut", shortcut: "CTRL+z" }
+  ],
+  "83": [
+    { label: "Back", mode: "shortcut", shortcut: "ALT+Left" },
+    { label: "Previous tab", mode: "shortcut", shortcut: "CTRL+SHIFT+Tab" }
+  ],
+  "86": [
+    { label: "Forward", mode: "shortcut", shortcut: "ALT+Right" },
+    { label: "Next tab", mode: "shortcut", shortcut: "CTRL+Tab" }
+  ],
+  "195": [
+    { label: "Back", mode: "shortcut", shortcut: "ALT+Left" },
+    { label: "Next tab", mode: "shortcut", shortcut: "CTRL+Tab" },
+    { label: "Clipboard", mode: "command", command: "clipboard" },
+    { label: "Swipe gestures", mode: "gesture", shortcut: "ALT+Left", gestures: {
+      up: "CTRL+Tab", down: "CTRL+SHIFT+Tab", left: "ALT+Left", right: "ALT+Right"
+    } }
+  ],
+  "196": [
+    { label: "Screenshot region", mode: "command", command: "screenshot-region" },
+    { label: "Do not disturb", mode: "command", command: "notifications-silence" },
+    { label: "Lock", mode: "command", command: "lock" }
+  ],
+  "416": [
+    { label: "Open Omarchy menu", mode: "menu", verb: "toggle", route: "root" },
+    { label: "System menu", mode: "menu", verb: "toggle", route: "system" },
+    { label: "Clipboard", mode: "command", command: "clipboard" },
+    { label: "Emoji", mode: "command", command: "emoji" }
+  ]
+}
+
+function controlLabel(device, control) {
+  var id = String(control && control.key !== undefined ? control.key : control)
+  var name = device && (device.name || device.codename) ? String(device.name || device.codename) : ""
+  if (id === "416" && /mx master 4/i.test(name)) return "Actions Ring (Haptic)"
+  if (/mx master/i.test(deviceBlob(device)) && MASTER_LABELS[id]) return MASTER_LABELS[id]
+  return String(control && control.label ? control.label : ("Control " + id))
+}
+
+function controlPresets(device, control) {
+  var id = String(control && control.key !== undefined ? control.key : control)
+  if (!/mx master/i.test(deviceBlob(device))) return []
+  if (id === "416" && !/mx master 4/i.test(String(device.name || device.codename || ""))) return []
+  return (MASTER_PRESETS[id] || []).map(function(preset) {
+    var copy = Object.assign({}, preset)
+    if (preset.gestures) copy.gestures = Object.assign({}, preset.gestures)
+    return copy
+  })
+}
+
 function optionValue(option) {
   if (!option) return ""
   if (typeof option === "object") {
@@ -1188,6 +1290,11 @@ if (typeof module !== "undefined") {
     smartShiftState: smartShiftState,
     remainingSettings: remainingSettings,
     assignmentControls: assignmentControls,
+    stepText: stepText,
+    stepsText: stepsText,
+    actionSummary: actionSummary,
+    controlLabel: controlLabel,
+    controlPresets: controlPresets,
     divertLayout: divertLayout,
     bindKeyLayout: bindKeyLayout,
     mxKeysLayout: mxKeysLayout,

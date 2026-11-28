@@ -49,6 +49,58 @@ class AssignmentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             binding(mode="gesture", gestures={"up": "CTRL+;"})
 
+    def test_menu_binding_needs_no_shortcut(self):
+        row = actions.validate_binding({"device": "mouse", "control": "416", "app": "", "mode": "menu", "verb": "summon", "route": "system"})
+        self.assertEqual(row["mode"], "menu")
+        self.assertEqual(row["verb"], "summon")
+        self.assertEqual(row["route"], "system")
+        self.assertEqual(row["shortcut"], "")
+        self.assertEqual(row["gestures"], {})
+        with self.assertRaises(ValueError):
+            actions.validate_binding({"device": "mouse", "control": "416", "app": "", "mode": "bogus"})
+        with self.assertRaises(ValueError):
+            actions.validate_binding({"device": "mouse", "control": "416", "app": "", "mode": "menu", "verb": "bogus"})
+
+    def test_command_launch_and_sequence_validation(self):
+        command = actions.validate_binding({"device": "mouse", "control": "416", "app": "", "mode": "command", "command": "nightlight-toggle"})
+        self.assertEqual(command["command"], "nightlight-toggle")
+        with self.assertRaises(ValueError):
+            actions.validate_binding({"device": "mouse", "control": "416", "app": "", "mode": "command", "command": "rm -rf /"})
+        launch = actions.validate_binding({"device": "mouse", "control": "416", "app": "", "mode": "launch", "target": "webapp", "url": "https://example.com"})
+        self.assertEqual(launch["url"], "https://example.com")
+        with self.assertRaises(ValueError):
+            actions.validate_binding({"device": "mouse", "control": "416", "app": "", "mode": "launch", "target": "webapp", "url": "file:///etc/passwd"})
+        sequence = actions.validate_binding({
+            "device": "mouse", "control": "416", "app": "", "mode": "sequence",
+            "sequence": "CTRL+c\nmenu toggle system\ncommand nightlight-toggle\nlaunch browser",
+        })
+        self.assertEqual([step["type"] for step in sequence["steps"]], ["shortcut", "menu", "command", "launch"])
+        with self.assertRaises(ValueError):
+            actions.validate_binding({"device": "mouse", "control": "416", "app": "", "mode": "sequence", "sequence": "CTRL+c;rm -rf /"})
+
+    def test_action_text_parsing_and_binding_steps(self):
+        steps = actions.steps_from_text("menu summon theme\nlaunch webapp https://youtube.com\n# comment\nSUPER+SPACE")
+        self.assertEqual(steps[0], {"type": "menu", "verb": "summon", "route": "theme"})
+        self.assertEqual(steps[1], {"type": "launch", "target": "webapp", "url": "https://youtube.com"})
+        self.assertEqual(steps[2], {"type": "shortcut", "shortcut": "SUPER+SPACE"})
+        row = binding(mode="sequence", sequence="CTRL+c\nmenu toggle root")
+        self.assertEqual([step["type"] for step in actions.binding_steps(row, "click")], ["shortcut", "menu"])
+        self.assertEqual(actions.binding_steps(row, "up"), [])
+        gesture = binding(mode="gesture", gestures={"up": "menu toggle system"})
+        self.assertEqual(actions.binding_steps(gesture, "up"), [{"type": "menu", "verb": "toggle", "route": "system"}])
+
+    def test_master_3_and_3s_controls_can_run_actions(self):
+        for control in ("82", "83", "86", "195", "196"):
+            command = actions.validate_binding({
+                "device": "mouse", "control": control, "app": "", "mode": "command", "command": "clipboard",
+            })
+            self.assertEqual(actions.binding_steps(command, "click"), [{"type": "command", "command": "clipboard"}])
+            gesture = actions.validate_binding({
+                "device": "mouse", "control": control, "app": "", "mode": "gesture",
+                "shortcut": "ALT+Left", "gestures": {"up": "menu toggle system"},
+            })
+            self.assertEqual(actions.binding_steps(gesture, "up"), [{"type": "menu", "verb": "toggle", "route": "system"}])
+
     def test_store_roundtrip_and_symlink_rejected(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict("os.environ", {"XDG_CONFIG_HOME": temp}):
             self.assertEqual(mxctl.load_actions(), [])
@@ -119,6 +171,59 @@ class ExecutorTests(unittest.TestCase):
             actions.HyprlandExecutor(request).execute("\n".join(["CTRL+c"] * count), "0xab", cancel)
             self.assertEqual(cancel.wait.call_count, count - 1)
             self.assertEqual(request.call_count, count * 2)
+
+    def test_toggle_menu_runs_the_omarchy_cli(self):
+        completed = Mock(returncode=0, stdout="", stderr="")
+        with patch.object(actions.shutil, "which", return_value="/usr/bin/omarchy-menu"), \
+                patch.object(actions.subprocess, "run", return_value=completed) as run:
+            actions.HyprlandExecutor().toggle_menu()
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["/usr/bin/omarchy-menu", "toggle", "root"])
+
+    def test_toggle_menu_reports_cli_failure(self):
+        completed = Mock(returncode=1, stdout="", stderr="menu unavailable\n")
+        with patch.object(actions.shutil, "which", return_value="/usr/bin/omarchy-menu"), \
+                patch.object(actions.subprocess, "run", return_value=completed):
+            with self.assertRaisesRegex(RuntimeError, "menu unavailable"):
+                actions.HyprlandExecutor().toggle_menu()
+
+    def test_toggle_menu_requires_the_cli(self):
+        with patch.object(actions.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "not available"):
+                actions.HyprlandExecutor().toggle_menu()
+
+    def test_run_steps_dispatches_each_step_type(self):
+        executor = actions.HyprlandExecutor()
+        executor.send_shortcut = Mock()
+        executor.toggle_menu = Mock()
+        executor.run_command = Mock()
+        executor.launch = Mock()
+        cancel = Mock()
+        cancel.is_set.return_value = False
+        cancel.wait.return_value = False
+        executor.run_steps([
+            {"type": "shortcut", "shortcut": "CTRL+c"},
+            {"type": "menu", "verb": "toggle", "route": "root"},
+            {"type": "command", "command": "nightlight-toggle"},
+            {"type": "launch", "target": "browser", "url": ""},
+        ], "0xab", cancel)
+        executor.send_shortcut.assert_called_once_with("CTRL+c", "0xab", cancel)
+        executor.toggle_menu.assert_called_once_with("toggle", "root")
+        executor.run_command.assert_called_once_with("nightlight-toggle")
+        executor.launch.assert_called_once_with("browser", "")
+        self.assertEqual(cancel.wait.call_count, 3)
+
+    def test_run_command_and_launch_use_the_omarchy_binary(self):
+        executor = actions.HyprlandExecutor()
+        with patch.object(actions.shutil, "which", return_value="/usr/bin/omarchy"), \
+                patch.object(executor, "run_process") as run:
+            executor.run_command("nightlight-toggle")
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/omarchy", "toggle", "nightlight"])
+            executor.launch("webapp", "https://example.com")
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/omarchy", "launch", "webapp", "https://example.com"])
+        with patch.object(executor, "run_process") as run, self.assertRaisesRegex(RuntimeError, "not supported"):
+            executor.run_command("rm -rf /")
+        run.assert_not_called()
 
     def test_stop_during_focus_query_does_not_dispatch(self):
         cancel = threading.Event()
@@ -240,6 +345,14 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.status()["activeDevices"], [])
         self.assertIn("already diverted", runtime.error)
 
+    def test_online_predicate_can_override_a_stale_offline_flag(self):
+        factory = Mock(side_effect=lambda *args: SimpleNamespace(stop_event=threading.Event(), close=Mock()))
+        runtime = actions.ActionRuntime(None, lambda d: d.id, factory, online=lambda device: True)
+        self.addCleanup(runtime.shutdown)
+        runtime.sync([SimpleNamespace(id="mouse", online=False)], [binding()])
+        self.assertEqual(factory.call_count, 1)
+        self.assertEqual(runtime.status()["activeDevices"], ["mouse"])
+
     def test_failed_assignment_rolls_back_without_saving(self):
         runtime = Mock()
         runtime.sessions = {}
@@ -320,7 +433,7 @@ class SessionTests(unittest.TestCase):
         key.set_diverted.assert_not_called()
         base.open_path.assert_not_called()
 
-    def live_session(self, executor=None):
+    def live_session(self, executor=None, rows=None):
         reader, writer = os.pipe()
         self.addCleanup(os.close, writer)
         base = Mock()
@@ -328,7 +441,7 @@ class SessionTests(unittest.TestCase):
         base.close.side_effect = os.close
         key = self.key(83)
         report = Mock()
-        session = actions.DeviceSession(base, self.device([key]), [binding()], report, executor)
+        session = actions.DeviceSession(base, self.device([key]), rows or [binding()], report, executor)
         self.addCleanup(session.close)
         return session, key, report, writer
 
@@ -346,7 +459,7 @@ class SessionTests(unittest.TestCase):
         executed = threading.Event()
         executor = Mock()
         executor.active_window.return_value = ("foot", "0xab")
-        executor.execute.side_effect = lambda *args: executed.set()
+        executor.run_steps.side_effect = lambda *args: executed.set()
         session, _, _, writer = self.live_session(executor)
         # Feed reports separately, synchronizing on the tracker's press state.
         os.write(writer, bytes([0x11, 255, 6, 0]) + struct.pack("!HHHH", 83, 0, 0, 0) + bytes(8))
@@ -356,7 +469,29 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(session.tracker.down)
         os.write(writer, bytes([0x11, 255, 6, 0]) + bytes(16))
         self.assertTrue(executed.wait(1))
-        executor.execute.assert_called_once_with("CTRL+c", "0xab", session.stop_event)
+        steps, address, cancel = executor.run_steps.call_args.args
+        self.assertEqual(steps, [{"type": "shortcut", "shortcut": "CTRL+c"}])
+        self.assertEqual(address, "0xab")
+        self.assertIs(cancel, session.stop_event)
+
+    def test_menu_action_works_without_a_focused_window(self):
+        dispatched = threading.Event()
+        executor = Mock()
+        executor.active_window.side_effect = RuntimeError("No application window is focused")
+        executor.run_steps.side_effect = lambda *args: dispatched.set()
+        session, _, report, writer = self.live_session(executor, rows=[binding(mode="menu")])
+        os.write(writer, bytes([0x11, 255, 6, 0]) + struct.pack("!HHHH", 83, 0, 0, 0) + bytes(8))
+        deadline = time.monotonic() + 1
+        while not session.tracker.down and time.monotonic() < deadline:
+            time.sleep(0.001)
+        self.assertTrue(session.tracker.down)
+        os.write(writer, bytes([0x11, 255, 6, 0]) + bytes(16))
+        self.assertTrue(dispatched.wait(1))
+        steps, address, cancel = executor.run_steps.call_args.args
+        self.assertEqual(steps, [{"type": "menu", "verb": "toggle", "route": "root"}])
+        self.assertEqual(address, "")
+        self.assertIs(cancel, session.stop_event)
+        report.assert_called_with("")
 
     def test_listener_failure_never_restores_on_background_thread(self):
         session, key, report, writer = self.live_session()

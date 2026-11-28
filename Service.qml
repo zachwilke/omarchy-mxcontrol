@@ -44,6 +44,7 @@ Item {
   property var actions: []
   property var applications: []
   property var actionRuntime: ({})
+  property var actionOptions: ({ commands: [], launchers: [], menuRoutes: [] })
   property string selectedId: ""
 
   property string probedUid: ""
@@ -165,6 +166,7 @@ Item {
       var parsed = Model.parseStatus(raw)
       if (source === "file") lastStatusMs = Date.now()
       applyProgress(parsed)
+      if (parsed.actionOptions) actionOptions = parsed.actionOptions
       if (parsed.hasProfiles) profiles = parsed.profiles
       if (source === "file") {
         actions = parsed.actions || []

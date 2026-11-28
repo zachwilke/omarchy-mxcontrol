@@ -38,6 +38,17 @@ BarWidget {
     mx.refresh(true)
   }
 
+  function openSettings() {
+    var payload = {}
+    if (mx && mx.selectedDevice && mx.selectedDevice.id) payload.device = String(mx.selectedDevice.id)
+    if (panelLoader.item && typeof panelLoader.item.close === "function") panelLoader.item.close()
+    if (bar && bar.shell && typeof bar.shell.summon === "function") {
+      bar.shell.summon(root.moduleName, JSON.stringify(payload))
+    } else {
+      Quickshell.execDetached(["omarchy-shell", "shell", "summon", root.moduleName, JSON.stringify(payload)])
+    }
+  }
+
   // One IpcHandler per plugin id. A bar surface exists per monitor; the
   // leftmost screen owns the target and broadcast() fans out to peers.
   readonly property bool ipcOwner: {
@@ -152,8 +163,16 @@ BarWidget {
       }
     }
     onPressed: function(buttonCode) {
-      if (buttonCode === Qt.RightButton) root.refresh()
-      else root.toggle()
+      if (buttonCode === Qt.RightButton) {
+        if (panelLoader.item && typeof panelLoader.item.openSettings === "function")
+          panelLoader.item.openSettings()
+        else
+          root.openSettings()
+      } else if (buttonCode === Qt.MiddleButton) {
+        root.refresh()
+      } else {
+        root.toggle()
+      }
     }
   }
 
