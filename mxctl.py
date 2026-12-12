@@ -794,6 +794,23 @@ def ordered_devices(opened) -> list:
     return devices
 
 
+class DeviceOffline(RuntimeError):
+    def __init__(self, dev):
+        super().__init__(f"{plain_hid_text(getattr(dev, 'name', 'device'))} is offline")
+        self.device_id = device_id(dev)
+
+
+def offline_device_recovered(offline_id, previous, current) -> bool:
+    # A single-device refresh carries over the other devices' dicts unchanged.
+    if not offline_id:
+        return False
+    return any(
+        item.get("id") == offline_id and item.get("online") and not item.get("readonly")
+        and all(item is not old for old in previous.get("devices", []))
+        for item in current.get("devices", [])
+    )
+
+
 def device_is_online(dev) -> bool:
     if getattr(dev, "online", None) is True:
         return True
@@ -1509,7 +1526,7 @@ def profile_save(mods, opened, cmd: dict) -> None:
     if not dev:
         raise RuntimeError(f"no device matching '{cmd.get('device')}'")
     if not device_is_online(dev):
-        raise RuntimeError(f"{plain_hid_text(getattr(dev, 'name', 'device'))} is offline")
+        raise DeviceOffline(dev)
     entry = {
         "name": name,
         "deviceId": device_id(dev),
@@ -1628,7 +1645,7 @@ def profile_apply(mods, opened, cmd: dict) -> None:
     if not dev:
         raise RuntimeError(f"no device matching '{cmd.get('device')}'")
     if not device_is_online(dev):
-        raise RuntimeError(f"{plain_hid_text(getattr(dev, 'name', 'device'))} is offline")
+        raise DeviceOffline(dev)
     pointer = found.get("pointer")
     if isinstance(pointer, dict):
         from mxpointer import accel_mode
@@ -1728,7 +1745,7 @@ def apply_cmd(mods, opened, cmd: dict) -> None:
         if not dev:
             raise RuntimeError(f"no device matching '{cmd.get('device')}'")
         if not device_is_online(dev):
-            raise RuntimeError(f"{plain_hid_text(getattr(dev, 'name', 'device'))} is offline")
+            raise DeviceOffline(dev)
         write_host_name(dev, int(cmd.get("host") or 0), sanitize_host_name(cmd.get("name")))
         return
     if op != "set":
@@ -1738,7 +1755,7 @@ def apply_cmd(mods, opened, cmd: dict) -> None:
     if not dev:
         raise RuntimeError(f"no device matching '{cmd.get('device')}'")
     if not device_is_online(dev):
-        raise RuntimeError(f"{plain_hid_text(getattr(dev, 'name', 'device'))} is offline")
+        raise DeviceOffline(dev)
     mods["configuration"].attach_to(dev)
     raw = list(getattr(dev, "settings", None) or [])
     if not any(item is not None for item in raw):
@@ -2010,6 +2027,7 @@ def serve_command() -> int:
     actions = ActionRuntime(mods["base"], device_id)
     pointer = PointerRuntime()
     last_error = ""
+    offline_id = None
     try:
         # Keep hidraw open for the session. Closing it rebinds the Bluetooth
         # mouse. on_partial publishes after every setting read so controls
@@ -2088,9 +2106,12 @@ def serve_command() -> int:
                                     actions.pause(str(cmd.get("device") or ""))
                             apply_cmd(mods, opened, cmd)
                         last_error = ""
+                        offline_id = None
                     except Exception as exc:
+                        offline_id = exc.device_id if isinstance(exc, DeviceOffline) else None
                         last_error = plain_hid_text(friendly_error(exc))
                 hid_devices, adapters = scan_hidraw_with_battery()
+                previous = payload
                 targets = set(plan["set_devices"])
                 if not plan["full"] and len(targets) == 1:
                     payload = refresh_one_device(
@@ -2117,8 +2138,11 @@ def serve_command() -> int:
                     )
                 else:
                     payload["adapters"] = adapters
+                if offline_device_recovered(offline_id, previous, payload):
+                    last_error, offline_id = "", None
                 topology = next_topology
             except Exception as exc:
+                offline_id = None
                 last_error = plain_hid_text(str(exc))
             actions.sync(list(iter_devices(opened)), actions.bindings)
             # DPI edits rescale the curve; new hidraw nodes may be new mice.
