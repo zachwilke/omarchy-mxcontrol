@@ -1859,17 +1859,58 @@ def _read_cmds(paths: Path) -> list[dict]:
     return cmds
 
 
+def node_is_current(dev) -> bool:
+    """Is the handle still open on the node that is at the device's path now?
+
+    A replugged receiver can get a hidraw number the old one had, so an existing
+    path proves nothing.
+    """
+    path = getattr(dev, "path", None)
+    if not path or not str(path).startswith("/dev/"):
+        return True
+    fd = getattr(dev, "handle", None)
+    try:
+        node = os.stat(path)
+        return os.path.samestat(os.fstat(fd), node) if isinstance(fd, int) else True
+    except OSError:
+        return False
+
+
+def close_dead(dev) -> None:
+    """Close a dead receiver or device, but not a file that reuses its number.
+
+    Solaar closes a descriptor when a read or write fails but keeps the number in
+    `handle`. By now that number can belong to another open file.
+    """
+    for item in [dev, *(getattr(dev, "_devices", None) or {}).values()]:
+        fd = getattr(item, "handle", None)
+        if not isinstance(fd, int):
+            continue
+        try:
+            target = os.readlink(f"/proc/self/fd/{fd}").removesuffix(" (deleted)")
+        except OSError:
+            target = ""
+        if target != str(getattr(item, "path", "")):
+            item.handle = None
+    try:
+        dev.close()
+    except Exception:
+        pass
+
+
 def prune_dead(opened) -> list:
-    """Drop handles whose hidraw node is gone so they stop leaking fds."""
+    """Drop receivers and devices whose hidraw node is gone or was replaced."""
     kept = []
     for handle in opened:
-        path = getattr(handle, "path", None)
-        if path and str(path).startswith("/dev/") and not os.path.exists(path):
-            try:
-                handle.close()
-            except Exception:
-                pass
+        if not node_is_current(handle):
+            close_dead(handle)
             continue
+        # The receiver opens a dropped child again when it is next listed.
+        children = getattr(handle, "_devices", None) or {}
+        for number, child in list(children.items()):
+            if child is not None and not node_is_current(child):
+                close_dead(child)
+                del children[number]
         kept.append(handle)
     return kept
 
