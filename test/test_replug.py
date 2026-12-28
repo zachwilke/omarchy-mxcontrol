@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import mxctl  # noqa: E402
@@ -89,6 +90,26 @@ class ReplugTests(unittest.TestCase):
         mxctl.prune_dead([receiver])
         self.assertEqual(receiver._devices, {1: child})
 
+
+
+class RefreshOneDeviceTests(unittest.TestCase):
+    def test_keeps_another_device_that_has_no_settings_yet(self):
+        # After a replug the mouse answers first, while the keyboard still sleeps.
+        mouse = {"id": "mouse", "name": "PRO X Wireless", "path": "/dev/hidraw8", "online": True,
+                 "readonly": False, "settings": [{"name": "dpi"}], "hosts": []}
+        keyboard = {"id": "keyboard", "name": "G915 TKL LIGHTSPEED", "path": "/dev/hidraw7",
+                    "online": False, "readonly": False, "settings": []}
+        scan = [{"id": "scan", "name": "G915 TKL", "path": "/dev/hidraw7", "readonly": True, "settings": []}]
+        before = {"devices": [dict(mouse, online=False, settings=[]), keyboard]}
+        with (
+            mock.patch.object(mxctl, "iter_devices", return_value=[object()]),
+            mock.patch.object(mxctl, "find_device", return_value=object()),
+            mock.patch.object(mxctl, "describe_device", return_value=mouse),
+            mock.patch.object(mxctl, "hosts_payload", return_value=[]),
+        ):
+            after = mxctl.refresh_one_device(None, [], scan, [], "", "mouse", before)
+        self.assertEqual([d["id"] for d in after["devices"]], ["keyboard", "mouse"])
+        self.assertFalse(after["devices"][0]["readonly"])
 
 
 if __name__ == "__main__":

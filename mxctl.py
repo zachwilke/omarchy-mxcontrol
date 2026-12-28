@@ -1276,7 +1276,9 @@ def refresh_one_device(mods, opened, hid_devices, adapters, permission_error, ne
                 item["hosts"] = old.get("hosts") or []
             described.append(item)
             replaced = True
-        elif old.get("settings"):
+        elif not old.get("readonly"):
+            # Also without settings: it may be asleep. Read-only entries come from
+            # the hidraw scan.
             described.append(old)
     if item and not replaced:
         if not item.get("hosts"):
