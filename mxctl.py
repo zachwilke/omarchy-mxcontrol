@@ -24,6 +24,7 @@ import signal
 import stat
 import sys
 import time
+import weakref
 from pathlib import Path
 
 logging.disable(logging.CRITICAL)
@@ -752,6 +753,7 @@ def open_devices(mods, skip_paths=None):
         except Exception:
             continue
         if handle is not None:
+            remember_tree(handle)
             opened.append(handle)
     return opened, permission_error
 
@@ -775,6 +777,7 @@ def iter_devices(opened):
             continue
         seen = 0
         for child in handle:
+            remember_node(child)
             yield child
             seen += 1
             if seen >= count:
@@ -1070,10 +1073,13 @@ def merge_discovery(solaar_devices: list[dict], hidraw_devices: list[dict]) -> l
     return merged
 
 
-def close_all(mods) -> None:
+def close_all(mods, opened) -> None:
+    for handle in opened:
+        close_dead(handle)
     try:
         for inst in list(getattr(mods["device"].Device, "instances", []) or []):
             try:
+                disarm_reused(inst)
                 inst.close()
             except Exception:
                 pass
@@ -1276,7 +1282,9 @@ def refresh_one_device(mods, opened, hid_devices, adapters, permission_error, ne
                 item["hosts"] = old.get("hosts") or []
             described.append(item)
             replaced = True
-        elif old.get("settings"):
+        elif not old.get("readonly"):
+            # Also without settings: it may be asleep. Read-only entries come from
+            # the hidraw scan.
             described.append(old)
     if item and not replaced:
         if not item.get("hosts"):
@@ -1352,7 +1360,7 @@ def status_command() -> None:
         payload["serving"] = False
         emit(payload)
     finally:
-        close_all(mods)
+        close_all(mods, opened)
         if lock:
             lock.close()
 
@@ -1413,7 +1421,7 @@ def set_command(argv: list[str]) -> None:
     except Exception as exc:
         fail(plain_hid_text(friendly_error(exc)), installed=True, accessible=True)
     finally:
-        close_all(mods)
+        close_all(mods, opened)
 
 
 PROFILE_SKIP = {"change-host", "change_host"}
@@ -1859,17 +1867,123 @@ def _read_cmds(paths: Path) -> list[dict]:
     return cmds
 
 
+# Linux 6.10+, including Python builds without the symbolic constant.
+_DUPFD_QUERY = getattr(fcntl, "F_DUPFD_QUERY", 1027)
+
+
+class _NodeOwner:
+    """Pin the original open file description across Solaar transport errors."""
+
+    def __init__(self, fd):
+        self.fd = fd
+        self.node = os.fstat(fd)
+        self.anchor = None
+        try:
+            if fcntl.fcntl(fd, _DUPFD_QUERY, fd):
+                self.anchor = os.dup(fd)
+                self.release = weakref.finalize(self, os.close, self.anchor)
+        except OSError:
+            # Older kernels and exhausted fd tables still get inode checks.
+            pass
+
+    def owns(self, fd):
+        if fd != self.fd:
+            return False
+        try:
+            if self.anchor is not None:
+                return bool(fcntl.fcntl(self.anchor, _DUPFD_QUERY, fd))
+            return os.path.samestat(self.node, os.fstat(fd))
+        except OSError:
+            return False
+
+
+def remember_node(dev):
+    """Record once, before the first command can invalidate the descriptor."""
+    if dev is None or hasattr(dev, "_mx_owner"):
+        return
+    fd = getattr(dev, "handle", None)
+    path = getattr(dev, "path", None)
+    if not isinstance(fd, int) or not str(path).startswith("/dev/"):
+        return
+    try:
+        # Solaar may already have closed the fd during initial discovery.
+        owner = _NodeOwner(fd)
+        try:
+            matches = os.path.samestat(owner.node, os.stat(path))
+        except OSError:
+            matches = False
+        if not matches:
+            # An unplugged node is still ours to close if it was unlinked.
+            matches = os.readlink(f"/proc/self/fd/{fd}") == f"{path} (deleted)"
+        dev._mx_owner = owner if matches else None
+    except OSError:
+        # Already closed. Never adopt a later occupant of this number.
+        dev._mx_owner = None
+
+
+def handle_tree(dev):
+    yield dev
+    for child in (getattr(dev, "_devices", None) or {}).values():
+        if child is not None:
+            yield child
+
+
+def remember_tree(dev):
+    for item in handle_tree(dev):
+        remember_node(item)
+
+
+def node_is_current(dev) -> bool:
+    path = getattr(dev, "path", None)
+    if not str(path).startswith("/dev/"):
+        return True
+    remember_node(dev)
+    try:
+        node = os.stat(path)
+    except OSError:
+        return False
+    if not hasattr(dev, "_mx_owner"):
+        return True  # Paired child using the receiver's transport.
+    owner = dev._mx_owner
+    return owner is not None and owner.owns(dev.handle) and os.path.samestat(owner.node, node)
+
+
+def disarm_reused(dev):
+    """Detach foreign descriptors before Solaar recursively closes children."""
+    if not hasattr(dev, "_mx_owner"):
+        return
+    owner = dev._mx_owner
+    if owner is None or not owner.owns(dev.handle):
+        dev.handle = None
+    if owner is not None and owner.anchor is not None:
+        owner.release()
+        dev._mx_owner = None
+
+
+def close_dead(dev) -> None:
+    for item in handle_tree(dev):
+        remember_node(item)
+        disarm_reused(item)
+    try:
+        dev.close()
+    except Exception:
+        pass
+
+
 def prune_dead(opened) -> list:
-    """Drop handles whose hidraw node is gone so they stop leaking fds."""
+    """Drop receivers and devices whose hidraw node is gone or was replaced."""
     kept = []
     for handle in opened:
-        path = getattr(handle, "path", None)
-        if path and str(path).startswith("/dev/") and not os.path.exists(path):
-            try:
-                handle.close()
-            except Exception:
-                pass
+        remember_tree(handle)
+        if not node_is_current(handle):
+            close_dead(handle)
             continue
+        # The receiver opens a dropped child again when it is next listed.
+        children = getattr(handle, "_devices", None) or {}
+        for number, child in list(children.items()):
+            if child is not None and not node_is_current(child):
+                close_dead(child)
+                del children[number]
         kept.append(handle)
     return kept
 
@@ -2044,7 +2158,13 @@ def serve_command() -> int:
             # A compositor config reload drops runtime device overrides.
             reloaded = pointer.poll()
             next_topology = hidraw_topology()
-            topology_changed = next_topology != topology
+            # A complete unplug/replug can happen between two identical scans.
+            # Check before idle work or commands touch a stale Solaar object.
+            topology_changed = next_topology != topology or any(
+                not node_is_current(dev)
+                for handle in opened
+                for dev in handle_tree(handle)
+            )
             if not cmds and not topology_changed:
                 # Worker failures restore input on the command-handle owner
                 # immediately; only failed sessions retry, with backoff.
@@ -2134,7 +2254,7 @@ def serve_command() -> int:
         if actions:
             actions.shutdown()
         close_inotify(runtime_fd, hid_fd)
-        close_all(mods)
+        close_all(mods, opened)
         if lock:
             lock.close()
     return 0
